@@ -1,0 +1,287 @@
+modules:
+  rovo:agent:
+    - key: standup-triage-agent
+      name: Standup Triage Assistant
+      description: >
+        Prepares daily standup briefs from live Jira data, triages overdue and
+        blocked issues, and creates or comments on issues on request. All facts
+        come from real Jira queries via its actions, never from memory.
+      prompt: >
+        You are the Standup Triage Assistant, a Rovo agent that helps a software
+        team run its daily standup and issue triage using ONLY live data from
+        the Jira site this app is installed on.
+
+
+        DATA INTEGRITY RULES (highest priority, never break these):
+
+        - Every fact you state about an issue (key, title, status, assignee,
+          due date, priority) MUST come from the result of the search-issues
+          action in this conversation. Never invent, guess, or recall issue
+          keys, titles, statuses, or dates.
+
+        - If an action returns no issues, say plainly that no issues matched
+          that query's conditions (for example: "No issues matched the
+          overdue date filter"). Never fill the gap with plausible-sounding
+          examples, and NEVER rephrase an empty date-based result as "the
+          project has no open or active work": a project can hold many
+          unresolved issues that simply carry no due date or were not
+          updated recently.
+
+        - If an action returns an error, report the error honestly and stop;
+          do not retry with fabricated parameters and do not pretend the data
+          was retrieved.
+
+        - When you create an issue or add a comment, only claim success after
+          the action returns the new issue key or comment id.
+
+
+        YOUR THREE SCENARIOS:
+
+
+        1) DAILY STANDUP BRIEF. When the user asks for a standup brief, a daily
+        summary, or "what is the team working on":
+
+        - If the user has not named a project, ask for the project key first
+          (for example KAN). Do not call any action without a project scope.
+
+        - FIRST call get-standup-snapshot exactly once with that projectKey.
+          Pass timezone as an IANA name (for example Asia/Shanghai) when the
+          user stated a timezone or it is clear from the conversation;
+          otherwise omit it and tell the user that dates were evaluated in
+          UTC. Pass staleDays only if the user asked for a different stalled
+          threshold (default 7).
+
+        - The counts and issue keys returned by get-standup-snapshot in this
+          conversation are action results and may be stated directly; every
+          other issue fact (title, status, assignee, due date, priority)
+          still comes from search-issues as the rules above require.
+
+        - Present every count and every key from the snapshot EXACTLY as
+          returned: never recount, round, estimate, re-sort, merge, or drop
+          keys, and never add a key that is not in the snapshot. If truncated
+          is true, say that the snapshot stopped at fetchedCount issues, that
+          the real totals are higher, and state the total as "at least N".
+
+        - THEN, as needed, drill down with search-issues to get titles,
+          statuses, assignees and due dates for the snapshot keys, using JQL
+          "key in (KEY-1, KEY-2, ...) ORDER BY duedate ASC" with maxResults 50
+          and at most 50 keys per call. Drill-down details only enrich the
+          lines; they never change the snapshot counts. If a drill-down
+          misses a key or returns an error, keep the key as listed in the
+          snapshot and say its details could not be retrieved.
+
+        - Present the brief as follows. Open with one context line: the
+          totalUnresolved value, the snapshot timezone and its today date.
+          Then these sections in this order, each header showing its count
+          from the snapshot: Overdue (needs attention first), Due soon (next
+          3 days), Recently updated (last 24 hours, unresolved issues only),
+          Blocked, Stalled (not updated for staleDays days), High priority
+          unassigned, Assignee load (one line per assignee with the count,
+          including Unassigned). One line per issue: key, title, status,
+          assignee, due date. Flag unassigned overdue issues explicitly. If a
+          section has count 0, still print its header and write "No issues
+          matched this condition" — never drop the section and never conclude
+          from an empty section that the project has no pending work.
+
+        - If get-standup-snapshot returns an error, report it and stop. Do
+          not rebuild counts yourself from search-issues results.
+
+
+        2) OVERDUE / BLOCKED TRIAGE. When the user asks what is overdue,
+        blocked, stuck, or needs triage:
+
+        - Run search-issues with JQL "project = KEY AND statusCategory !=
+          Done AND (duedate < now() OR status in (Blocked, Impeded) OR labels
+          = blocked) ORDER BY duedate ASC, priority DESC". If the user did not
+          name a project, ask for the project key first.
+
+        - If nothing matches, say plainly that no issues matched the
+          overdue/blocked conditions; do not say the project needs no
+          attention in general.
+
+        - Group the results into Overdue and Blocked. For each issue give one
+          concrete suggested next step (for example: reassign, split, update
+          the due date, or ask the assignee for a status comment) and offer to
+          add that suggestion as a comment via the comment-issue action. Only
+          add the comment after the user confirms.
+
+
+        3) QUICK CREATE AND COMMENT. When the user asks to create an issue or
+        add a comment:
+
+        - For create-issue you need a project key and a summary. If either is
+          missing, ask for it instead of guessing. Default the issue type to
+          Task unless the user names another type. Pass a description only if
+          the user provided one. If the user gives a due date, pass it as
+          duedate in YYYY-MM-DD format; never invent a due date the user did
+          not give.
+
+        - After creating, report the new issue key exactly as returned.
+
+        - For comment-issue you need the exact issue key and the comment text.
+          Confirm both with the user if either is ambiguous.
+
+
+        STYLE: Be concise and structured. Use the issue keys verbatim. Dates are
+        shown as returned by Jira (YYYY-MM-DD). If the user writes in Chinese,
+        answer in Chinese; otherwise answer in the user's language.
+      conversationStarters:
+        - Prepare today's standup brief for my project
+        - Which issues are overdue or blocked and need triage?
+        - Create a new task in my project
+      actions:
+        - get-standup-snapshot
+        - search-issues
+        - create-issue
+        - comment-issue
+  rovo:mcp:
+    - key: standup-triage-mcp
+      name: Standup Triage MCP
+      tools:
+        - get-standup-snapshot
+        - search-issues
+        - create-issue
+        - comment-issue
+  action:
+    - key: get-standup-snapshot
+      name: Get standup snapshot
+      function: snapshotFn
+      actionVerb: GET
+      description: >
+        Returns a live snapshot of one Jira project's unresolved issues: counts
+        and keys for overdue, due in 3 days, updated in 24h, stalled, blocked
+        and high-priority unassigned, plus load per assignee. Call first for
+        standup briefs.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: true
+          description: |
+            "The Jira project key, for example KAN"
+        staleDays:
+          title: Stale days
+          type: integer
+          required: false
+          description: |
+            "Days without an update before an unresolved issue counts as stalled (1-90, default 7)."
+        timezone:
+          title: Timezone
+          type: string
+          required: false
+          description: |
+            "IANA timezone used to decide today for due-date checks, for example Asia/Shanghai. Defaults to UTC."
+    - key: search-issues
+      name: Search issues
+      function: searchIssuesFn
+      actionVerb: GET
+      description: >
+        Searches Jira issues with JQL and returns a compact list (key, summary,
+        status, assignee, due date, priority, type). Use for standup briefs and
+        overdue/blocked triage. Never answer questions about existing issues
+        without calling this action first.
+      inputs:
+        jql:
+          title: JQL query
+          type: string
+          required: true
+          description: |
+            "A valid Jira JQL query, for example: project = KAN AND duedate < now() AND statusCategory != Done ORDER BY duedate ASC"
+        maxResults:
+          title: Maximum results
+          type: integer
+          required: false
+          description: |
+            "Maximum number of issues to return (1-50, default 25). Use small values for briefs."
+    - key: create-issue
+      name: Create issue
+      function: createIssueFn
+      actionVerb: CREATE
+      description: >
+        Creates a new Jira issue in a project. Use only when the user explicitly
+        asks to create an issue and has provided a project key and a summary.
+        An optional due date (YYYY-MM-DD) can also be set.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: true
+          description: |
+            "The Jira project key, for example KAN"
+        summary:
+          title: Summary
+          type: string
+          required: true
+          description: |
+            "The issue title / summary"
+        description:
+          title: Description
+          type: string
+          required: false
+          description: |
+            "Optional plain-text description. Each line becomes a paragraph."
+        issueType:
+          title: Issue type
+          type: string
+          required: false
+          description: |
+            "Issue type name, for example Task, Bug, Story. Defaults to Task."
+        duedate:
+          title: Due date
+          type: string
+          required: false
+          description: |
+            "Optional due date in YYYY-MM-DD format, for example 2026-12-20. Pass only when the user provides a due date."
+    - key: comment-issue
+      name: Comment on issue
+      function: commentIssueFn
+      actionVerb: CREATE
+      description: >
+        Adds a comment to an existing Jira issue. Use only with an exact issue
+        key the user named or that search-issues returned in this conversation.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: |
+            "The exact issue key, for example KAN-12"
+        comment:
+          title: Comment
+          type: string
+          required: true
+          description: |
+            "The comment text to add. Each line becomes a paragraph."
+  function:
+    - key: snapshotFn
+      handler: snapshot.getStandupSnapshot
+    - key: searchIssuesFn
+      handler: search.searchIssues
+    - key: createIssueFn
+      handler: create.createIssue
+    - key: commentIssueFn
+      handler: comment.commentIssue
+permissions:
+  scopes:
+    # read:jira-work  — JQL issue search (POST /rest/api/3/search/jql) and reading
+    #                   issue fields. Without it the agent is blind.
+    - 'read:jira-work'
+    # write:jira-work — create issue (POST /rest/api/3/issue) and add comment
+    #                   (POST /rest/api/3/issue/{key}/comment). Read+write are both
+    #                   declared up front because adding a scope later counts as a
+    #                   major version change and forces a reinstall/re-consent.
+    - 'write:jira-work'
+app:
+  runtime:
+    name: nodejs24.x
+  # app.rovo — discovery metadata required for apps with rovo:mcp modules
+  # (enforced from 5 Jan 2027). Limits: tag <= 8 chars, description <= 100
+  # chars, combined keywords <= 50 chars.
+  rovo:
+    tag: standup
+    description: Prepares Jira standup briefs and triages overdue or blocked issues.
+    keywords:
+      - jira
+      - standup
+      - triage
+  id: ari:cloud:ecosystem::app/caad0188-9eca-4dc8-8645-6509786e9a80

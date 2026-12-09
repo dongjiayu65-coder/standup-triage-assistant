@@ -1,0 +1,1 @@
+{"dependencies":{"@forge/api":"^8.6.0"},"description":"Rovo agent + MCP tools for Jira standup briefs and overdue/blocked triage (Codegeist 2026).","license":"MIT","main":"index.js","name":"standup-triage-agent","private":true,"version":"1.0.0"}
